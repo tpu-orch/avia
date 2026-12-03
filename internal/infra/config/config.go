@@ -78,6 +78,9 @@ func Load(path string) (*Config, error) {
 	if broker := os.Getenv("KAFKA_BROKER"); broker != "" {
 		cfg.Kafka.Brokers = []string{broker}
 	}
+	if len(cfg.Kafka.Brokers) != 0 && (cfg.Kafka.ReserveTopic == "" || cfg.Kafka.CancelTopic == "" || cfg.Kafka.ReservationStatusTopic == "" || cfg.Kafka.GroupID == "") {
+		return nil, fmt.Errorf("kafka topics and group_id must be configured when brokers are set")
+	}
 
 	return &cfg, nil
 }

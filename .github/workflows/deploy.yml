@@ -14,6 +14,18 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run unit tests
+        run: go test ./...
+
+      - name: Validate Compose
+        run: docker compose --env-file config/docker/pg.env.example -f config/docker/docker-compose.yml config --quiet
+
       - name: Configure SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -42,4 +54,19 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
         run: |
           ssh "$SSH_USER@$SSH_HOST" \
-            'cd /srv/avia && set -eu && if [ ! -f config/dev.yaml ]; then cp config/dev.yaml.example config/dev.yaml; fi && if [ ! -f config/docker/pg.env ]; then cp config/docker/pg.env.example config/docker/pg.env; fi && docker compose --env-file config/docker/pg.env -f config/docker/docker-compose.yml up -d --build'
+            'cd /srv/avia && set -eu
+             if [ ! -f config/dev.yaml ]; then cp config/dev.yaml.example config/dev.yaml; fi
+             if [ ! -f config/docker/pg.env ]; then cp config/docker/pg.env.example config/docker/pg.env; fi
+             if docker container inspect avia-kafka-1 >/dev/null 2>&1 &&
+                ! docker cp avia-kafka-1:/var/lib/kafka/data/meta.properties - >/dev/null 2>&1; then
+               echo "Kafka data volume is empty; migrate the existing broker data before deployment" >&2
+               exit 1
+             fi
+             docker compose --env-file config/docker/pg.env -f config/docker/docker-compose.yml up -d --build --wait --wait-timeout 420
+             port=$(docker compose --env-file config/docker/pg.env -f config/docker/docker-compose.yml port app 8080 | awk -F: "{print \$NF}")
+             for attempt in 1 2 3 4 5; do
+               if curl -fsS --max-time 5 "http://127.0.0.1:$port/cities" >/dev/null; then exit 0; fi
+               sleep 2
+             done
+             echo "Avia HTTP check failed after deployment" >&2
+             exit 1'
