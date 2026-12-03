@@ -12,7 +12,7 @@ var ErrRepo = errors.New("database connection lost")
 
 type mockCommandRepo struct {
 	getTicketFn         func(ctx context.Context, ticketID int64) (*models.Ticket, error)
-	updateReservationFn func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64) error
+	updateReservationFn func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error
 }
 
 func (m *mockCommandRepo) GetTicketByID(ctx context.Context, ticketID int64) (*models.Ticket, error) {
@@ -22,9 +22,9 @@ func (m *mockCommandRepo) GetTicketByID(ctx context.Context, ticketID int64) (*m
 	return nil, ErrNotFound
 }
 
-func (m *mockCommandRepo) UpdateTicketReservation(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64) error {
+func (m *mockCommandRepo) UpdateTicketReservation(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
 	if m.updateReservationFn != nil {
-		return m.updateReservationFn(ctx, ticketID, status, compositeBookingID)
+		return m.updateReservationFn(ctx, ticketID, status, compositeBookingID, expectedStatus, expectedCompositeBookingID)
 	}
 	return nil
 }
@@ -51,11 +51,11 @@ func TestTicketCommandService_ReserveTicket(t *testing.T) {
 						ReservationStatus: models.StatusAvailable,
 					}, nil
 				},
-				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64) error {
+				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
 					return nil
 				},
 			},
-			want:    models.StatusReservationPending,
+			want:    models.StatusReserved,
 			wantErr: nil,
 		},
 		{
@@ -116,7 +116,7 @@ func TestTicketCommandService_ReserveTicket(t *testing.T) {
 						ReservationStatus: models.StatusAvailable,
 					}, nil
 				},
-				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64) error {
+				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
 					return ErrRepo
 				},
 			},
@@ -142,6 +142,7 @@ func TestTicketCommandService_ReserveTicket(t *testing.T) {
 
 func TestTicketCommandService_CancelTicket(t *testing.T) {
 	t.Parallel()
+	bookingID := int64(100)
 
 	tests := []struct {
 		name               string
@@ -152,21 +153,22 @@ func TestTicketCommandService_CancelTicket(t *testing.T) {
 		wantErr            error
 	}{
 		{
-			name:               "success from pending",
+			name:               "success from reserved",
 			ticketID:           1,
 			compositeBookingID: 100,
 			mockRepo: &mockCommandRepo{
 				getTicketFn: func(ctx context.Context, ticketID int64) (*models.Ticket, error) {
 					return &models.Ticket{
-						ID:                1,
-						ReservationStatus: models.StatusReservationPending,
+						ID:                 1,
+						ReservationStatus:  models.StatusReserved,
+						CompositeBookingID: &bookingID,
 					}, nil
 				},
-				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64) error {
+				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
 					return nil
 				},
 			},
-			want:    models.StatusAvailable,
+			want:    models.StatusCancelled,
 			wantErr: nil,
 		},
 		{
@@ -223,11 +225,12 @@ func TestTicketCommandService_CancelTicket(t *testing.T) {
 			mockRepo: &mockCommandRepo{
 				getTicketFn: func(ctx context.Context, ticketID int64) (*models.Ticket, error) {
 					return &models.Ticket{
-						ID:                1,
-						ReservationStatus: models.StatusReservationPending,
+						ID:                 1,
+						ReservationStatus:  models.StatusReserved,
+						CompositeBookingID: &bookingID,
 					}, nil
 				},
-				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64) error {
+				updateReservationFn: func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
 					return ErrRepo
 				},
 			},
@@ -246,6 +249,45 @@ func TestTicketCommandService_CancelTicket(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("CancelTicket() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTicketCommandService_RetryAndOwnership(t *testing.T) {
+	bookingID, otherBookingID := int64(100), int64(200)
+	for _, tt := range []struct {
+		name    string
+		status  models.ReservationStatus
+		owner   *int64
+		cancel  bool
+		want    models.ReservationStatus
+		wantErr error
+	}{
+		{"reserve retry", models.StatusReserved, &bookingID, false, models.StatusReserved, nil},
+		{"cancel retry", models.StatusCancelled, &bookingID, true, models.StatusCancelled, nil},
+		{"cancel another booking", models.StatusReserved, &otherBookingID, true, "", ErrInvalidStatusTransition},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &mockCommandRepo{
+				getTicketFn: func(context.Context, int64) (*models.Ticket, error) {
+					return &models.Ticket{ReservationStatus: tt.status, CompositeBookingID: tt.owner}, nil
+				},
+				updateReservationFn: func(context.Context, int64, models.ReservationStatus, *int64, models.ReservationStatus, *int64) error {
+					t.Fatal("retry or foreign booking must not update the ticket")
+					return nil
+				},
+			}
+			service := NewTicketCommandService(repo)
+			var got models.ReservationStatus
+			var err error
+			if tt.cancel {
+				got, err = service.CancelTicket(context.Background(), 1, bookingID)
+			} else {
+				got, err = service.ReserveTicket(context.Background(), 1, bookingID)
+			}
+			if got != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Fatalf("got status %q, error %v; want status %q, error %v", got, err, tt.want, tt.wantErr)
 			}
 		})
 	}

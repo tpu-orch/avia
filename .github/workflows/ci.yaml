@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
 
 permissions:
   contents: read
@@ -22,3 +24,6 @@ jobs:
 
       - name: Run unit tests
         run: go test ./...
+
+      - name: Validate Compose
+        run: docker compose --env-file config/docker/pg.env.example -f config/docker/docker-compose.yml config --quiet

@@ -2,6 +2,7 @@ package repos
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -134,7 +135,7 @@ func (r *PostgresTicketRepo) GetTicketsByRoute(ctx context.Context, fromCity, to
 
 func (r *PostgresTicketRepo) GetTicketByID(ctx context.Context, ticketID int64) (*models.Ticket, error) {
 	sb := psql.Select(
-		"t."+colID, "t."+colPrice, "t."+colSeat, "t."+colReservationStatus, "t."+colUpdatedAt,
+		"t."+colID, "t."+colPrice, "t."+colSeat, "t."+colReservationStatus, "t."+colUpdatedAt, "t.composite_booking_id",
 		"f."+colID, "f."+colDepartureDate, "f."+colArrivalDate, "f."+colIsCancelled,
 		"af."+colID, "af."+colCodeIata, "af."+colCity, "af."+colLongitude, "af."+colLatitude,
 		"at."+colID, "at."+colCodeIata, "at."+colCity, "at."+colLongitude, "at."+colLatitude,
@@ -153,9 +154,10 @@ func (r *PostgresTicketRepo) GetTicketByID(ctx context.Context, ticketID int64) 
 	var t models.Ticket
 	var f models.Flight
 	var af, at models.Airport
+	var bookingID sql.NullInt64
 
 	err = r.db.QueryRow(ctx, sqlStr, args...).Scan(
-		&t.ID, &t.Price, &t.Seat, &t.ReservationStatus, &t.UpdatedAt,
+		&t.ID, &t.Price, &t.Seat, &t.ReservationStatus, &t.UpdatedAt, &bookingID,
 		&f.ID, &f.DepartureDate, &f.ArrivalDate, &f.IsCancelled,
 		&af.ID, &af.CodeIata, &af.City, &af.Longitude, &af.Latitude,
 		&at.ID, &at.CodeIata, &at.City, &at.Longitude, &at.Latitude,
@@ -169,15 +171,24 @@ func (r *PostgresTicketRepo) GetTicketByID(ctx context.Context, ticketID int64) 
 	f.From = af
 	f.To = at
 	t.Flight = f
+	if bookingID.Valid {
+		t.CompositeBookingID = &bookingID.Int64
+	}
 
 	return &t, nil
 }
 
-func (r *PostgresTicketRepo) UpdateTicketReservation(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64) error {
+func (r *PostgresTicketRepo) UpdateTicketReservation(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
+	var expectedID any
+	if expectedCompositeBookingID != nil {
+		expectedID = *expectedCompositeBookingID
+	}
 	qb := psql.Update(tableTickets).
 		Set(colReservationStatus, status).
 		Set(colUpdatedAt, squirrel.Expr("NOW()")).
-		Where(colID+" = ?", ticketID)
+		Where(colID+" = ?", ticketID).
+		Where(colReservationStatus+" = ?", expectedStatus).
+		Where("composite_booking_id IS NOT DISTINCT FROM ?", expectedID)
 
 	if compositeBookingID == nil {
 		qb = qb.Set("composite_booking_id", nil)
@@ -196,7 +207,7 @@ func (r *PostgresTicketRepo) UpdateTicketReservation(ctx context.Context, ticket
 	}
 
 	if result.RowsAffected() == 0 {
-		return service.ErrNotFound
+		return service.ErrInvalidStatusTransition
 	}
 
 	return nil

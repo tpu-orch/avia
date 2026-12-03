@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"time"
 
 	kafkago "github.com/segmentio/kafka-go"
 )
@@ -84,26 +86,28 @@ func (c *Consumer) consumeLoop(
 	process func(TicketCommand) error,
 ) error {
 	for {
-		msg, err := reader.ReadMessage(ctx)
+		msg, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
-			return fmt.Errorf("read kafka message: %w", err)
+			log.Printf("read kafka message: %v", err)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
+			continue
 		}
 
 		var cmd TicketCommand
 		if err := json.Unmarshal(msg.Value, &cmd); err != nil {
-			continue
-		}
-
-		if cmd.TicketID == 0 || cmd.CompositeBookingID == 0 {
-			continue
-		}
-
-		if err := process(cmd); err != nil {
-			_ = reader.CommitMessages(ctx, msg)
-			continue
+			// shortcut: malformed commands are only logged, add a DLQ if external producers need error recovery.
+			log.Printf("discard malformed kafka command topic=%s offset=%d: %v", msg.Topic, msg.Offset, err)
+		} else if cmd.TicketID <= 0 || cmd.CompositeBookingID <= 0 {
+			log.Printf("discard kafka command with invalid IDs topic=%s offset=%d", msg.Topic, msg.Offset)
+		} else if err := process(cmd); err != nil {
+			return fmt.Errorf("process kafka command topic=%s offset=%d: %w", msg.Topic, msg.Offset, err)
 		}
 
 		if err := reader.CommitMessages(ctx, msg); err != nil {
@@ -111,5 +115,3 @@ func (c *Consumer) consumeLoop(
 		}
 	}
 }
-
-// TODO: Think about DLQ, Outbox, idempotency.

@@ -13,10 +13,11 @@ const (
 )
 
 type Ticket struct {
-	ID                int64
-	Price             float64
-	Seat              string
-	Flight            Flight
-	ReservationStatus ReservationStatus
-	UpdatedAt         time.Time
+	ID                 int64
+	Price              float64
+	Seat               string
+	Flight             Flight
+	ReservationStatus  ReservationStatus
+	CompositeBookingID *int64
+	UpdatedAt          time.Time
 }

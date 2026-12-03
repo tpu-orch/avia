@@ -16,6 +16,8 @@ type TicketCommandRepo interface {
 		ticketID int64,
 		status models.ReservationStatus,
 		compositeBookingID *int64,
+		expectedStatus models.ReservationStatus,
+		expectedCompositeBookingID *int64,
 	) error
 }
 
@@ -37,7 +39,7 @@ func (s *TicketCommandService) ReserveTicket(
 	ticketID int64,
 	compositeBookingID int64,
 ) (models.ReservationStatus, error) {
-	return s.updateReservationStatus(ctx, ticketID, models.StatusReservationPending, &compositeBookingID)
+	return s.updateReservationStatus(ctx, ticketID, models.StatusReserved, compositeBookingID)
 }
 
 func (s *TicketCommandService) CancelTicket(
@@ -45,18 +47,17 @@ func (s *TicketCommandService) CancelTicket(
 	ticketID int64,
 	compositeBookingID int64,
 ) (models.ReservationStatus, error) {
-	_ = compositeBookingID // потом можно валидировать совпадение с БД
-	return s.updateReservationStatus(ctx, ticketID, models.StatusAvailable, nil)
+	return s.updateReservationStatus(ctx, ticketID, models.StatusCancelled, compositeBookingID)
 }
 
 func (s *TicketCommandService) updateReservationStatus(
 	ctx context.Context,
 	ticketID int64,
 	newStatus models.ReservationStatus,
-	compositeBookingID *int64,
+	compositeBookingID int64,
 ) (models.ReservationStatus, error) {
-	if ticketID < 1 {
-		return "", fmt.Errorf("%w: invalid ticket ID", ErrInvalidParameter)
+	if ticketID < 1 || compositeBookingID < 1 {
+		return "", fmt.Errorf("%w: ticket ID and composite booking ID must be positive", ErrInvalidParameter)
 	}
 	if !rules.IsValidStatus(newStatus) {
 		return "", fmt.Errorf("%w: invalid target status %s", ErrInvalidStatus, newStatus)
@@ -70,16 +71,23 @@ func (s *TicketCommandService) updateReservationStatus(
 		return "", fmt.Errorf("repo get ticket by id: %w", err)
 	}
 
-	if !rules.IsValidTransition(ticket.ReservationStatus, newStatus) {
+	owned := ticket.CompositeBookingID != nil && *ticket.CompositeBookingID == compositeBookingID
+	if ticket.ReservationStatus == newStatus && owned {
+		return newStatus, nil
+	}
+	if !rules.IsValidTransition(ticket.ReservationStatus, newStatus) ||
+		(newStatus == models.StatusReserved && !owned && (ticket.ReservationStatus != models.StatusAvailable || ticket.CompositeBookingID != nil)) ||
+		(newStatus == models.StatusCancelled && !owned) {
 		return "", fmt.Errorf(
-			"%w: cannot transition from %s to %s",
+			"%w: cannot transition from %s to %s for composite booking %d",
 			ErrInvalidStatusTransition,
 			ticket.ReservationStatus,
 			newStatus,
+			compositeBookingID,
 		)
 	}
 
-	if err := s.repo.UpdateTicketReservation(ctx, ticketID, newStatus, compositeBookingID); err != nil {
+	if err := s.repo.UpdateTicketReservation(ctx, ticketID, newStatus, &compositeBookingID, ticket.ReservationStatus, ticket.CompositeBookingID); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return "", ErrTicketNotFound
 		}
