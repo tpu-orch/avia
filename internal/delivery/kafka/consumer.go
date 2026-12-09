@@ -17,39 +17,26 @@ type CommandHandler interface {
 }
 
 type Consumer struct {
-	reserveReader *kafkago.Reader
-	cancelReader  *kafkago.Reader
-	handler       CommandHandler
+	reader       *kafkago.Reader
+	reserveTopic string
+	handler      CommandHandler
 }
 
 func NewConsumer(brokers []string, reserveTopic, cancelTopic, groupID string, handler CommandHandler) *Consumer {
 	return &Consumer{
-		reserveReader: kafkago.NewReader(kafkago.ReaderConfig{
-			Brokers: brokers,
-			Topic:   reserveTopic,
-			GroupID: groupID,
+		reader: kafkago.NewReader(kafkago.ReaderConfig{
+			Brokers:     brokers,
+			GroupTopics: []string{reserveTopic, cancelTopic},
+			GroupID:     groupID,
+			ErrorLogger: kafkago.LoggerFunc(log.Printf),
 		}),
-		cancelReader: kafkago.NewReader(kafkago.ReaderConfig{
-			Brokers: brokers,
-			Topic:   cancelTopic,
-			GroupID: groupID,
-		}),
-		handler: handler,
+		reserveTopic: reserveTopic,
+		handler:      handler,
 	}
 }
 
 func (c *Consumer) Close() error {
-	var err1, err2 error
-	if c.reserveReader != nil {
-		err1 = c.reserveReader.Close()
-	}
-	if c.cancelReader != nil {
-		err2 = c.cancelReader.Close()
-	}
-	if err1 != nil {
-		return err1
-	}
-	return err2
+	return c.reader.Close()
 }
 
 type TicketCommand struct {
@@ -58,35 +45,8 @@ type TicketCommand struct {
 }
 
 func (c *Consumer) Run(ctx context.Context) error {
-	errCh := make(chan error, 2)
-
-	go func() {
-		errCh <- c.consumeLoop(ctx, c.reserveReader, func(cmd TicketCommand) error {
-			return c.handler.ReserveTicket(ctx, cmd.TicketID, cmd.CompositeBookingID)
-		})
-	}()
-
-	go func() {
-		errCh <- c.consumeLoop(ctx, c.cancelReader, func(cmd TicketCommand) error {
-			return c.handler.CancelTicket(ctx, cmd.TicketID, cmd.CompositeBookingID)
-		})
-	}()
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-errCh:
-		return err
-	}
-}
-
-func (c *Consumer) consumeLoop(
-	ctx context.Context,
-	reader *kafkago.Reader,
-	process func(TicketCommand) error,
-) error {
 	for {
-		msg, err := reader.FetchMessage(ctx)
+		msg, err := c.reader.FetchMessage(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
@@ -106,11 +66,17 @@ func (c *Consumer) consumeLoop(
 			log.Printf("discard malformed kafka command topic=%s offset=%d: %v", msg.Topic, msg.Offset, err)
 		} else if cmd.TicketID <= 0 || cmd.CompositeBookingID <= 0 {
 			log.Printf("discard kafka command with invalid IDs topic=%s offset=%d", msg.Topic, msg.Offset)
-		} else if err := process(cmd); err != nil {
-			return fmt.Errorf("process kafka command topic=%s offset=%d: %w", msg.Topic, msg.Offset, err)
+		} else {
+			process := c.handler.CancelTicket
+			if msg.Topic == c.reserveTopic {
+				process = c.handler.ReserveTicket
+			}
+			if err := process(ctx, cmd.TicketID, cmd.CompositeBookingID); err != nil {
+				return fmt.Errorf("process kafka command topic=%s offset=%d: %w", msg.Topic, msg.Offset, err)
+			}
 		}
 
-		if err := reader.CommitMessages(ctx, msg); err != nil {
+		if err := c.reader.CommitMessages(ctx, msg); err != nil {
 			return fmt.Errorf("commit kafka message: %w", err)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Masterminds/squirrel"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tpu-orch/avia/internal/domain/models"
 	service "github.com/tpu-orch/avia/internal/domain/services/avia"
@@ -203,6 +204,10 @@ func (r *PostgresTicketRepo) UpdateTicketReservation(ctx context.Context, ticket
 
 	result, err := r.db.Exec(ctx, sqlStr, args...)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_tickets_composite_booking_id" {
+			return service.ErrInvalidStatusTransition
+		}
 		return fmt.Errorf("execute update ticket status: %w", err)
 	}
 

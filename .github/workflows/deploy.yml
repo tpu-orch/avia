@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -62,7 +66,17 @@ jobs:
                echo "Kafka data volume is empty; migrate the existing broker data before deployment" >&2
                exit 1
              fi
-             docker compose --env-file config/docker/pg.env -f config/docker/docker-compose.yml up -d --build --wait --wait-timeout 420
+             if docker container inspect avia-kafka-1 >/dev/null 2>&1 || docker container inspect avia-postgres-1 >/dev/null 2>&1; then
+               for dependency in avia-kafka-1 avia-postgres-1; do
+                 if [ "$(docker inspect --format "{{.State.Health.Status}}" "$dependency")" != healthy ]; then
+                   echo "$dependency must be healthy before updating the application" >&2
+                   exit 1
+                 fi
+               done
+               docker compose --env-file config/docker/pg.env -f config/docker/docker-compose.yml up -d --build --no-deps --wait --wait-timeout 420 app
+             else
+               docker compose --env-file config/docker/pg.env -f config/docker/docker-compose.yml up -d --build --wait --wait-timeout 420
+             fi
              port=$(docker compose --env-file config/docker/pg.env -f config/docker/docker-compose.yml port app 8080 | awk -F: "{print \$NF}")
              for attempt in 1 2 3 4 5; do
                if curl -fsS --max-time 5 "http://127.0.0.1:$port/cities" >/dev/null; then exit 0; fi

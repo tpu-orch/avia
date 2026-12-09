@@ -17,8 +17,9 @@ type Producer struct {
 func NewProducer(brokers []string, topic string) *Producer {
 	return &Producer{
 		writer: &kafkago.Writer{
-			Addr:     kafkago.TCP(brokers...),
-			Balancer: &kafkago.Hash{},
+			Addr:         kafkago.TCP(brokers...),
+			Balancer:     &kafkago.Hash{},
+			RequiredAcks: kafkago.RequireAll,
 		},
 		topic: topic,
 	}

@@ -36,7 +36,11 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 }
 
 func (h *Handler) SearchCities(c *gin.Context) {
-	query := c.Query("query")
+	query, supplied := c.GetQuery("query")
+	if supplied && query == "" {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Code: "INVALID_PARAMETER", Message: "query must not be empty"})
+		return
+	}
 
 	cities, err := h.ticketQueryService.GetCities(c.Request.Context(), query)
 	if err != nil {

@@ -59,6 +59,23 @@ func TestTicketCommandService_ReserveTicket(t *testing.T) {
 			wantErr: nil,
 		},
 		{
+			name:               "cancelled flight",
+			ticketID:           1,
+			compositeBookingID: 100,
+			mockRepo: &mockCommandRepo{
+				getTicketFn: func(context.Context, int64) (*models.Ticket, error) {
+					return &models.Ticket{
+						ReservationStatus: models.StatusAvailable,
+						Flight:            models.Flight{IsCancelled: true},
+					}, nil
+				},
+				updateReservationFn: func(context.Context, int64, models.ReservationStatus, *int64, models.ReservationStatus, *int64) error {
+					return ErrRepo
+				},
+			},
+			wantErr: ErrFlightCancelled,
+		},
+		{
 			name:               "invalid ticket ID",
 			ticketID:           0,
 			compositeBookingID: 100,

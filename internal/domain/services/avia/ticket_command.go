@@ -24,6 +24,7 @@ type TicketCommandRepo interface {
 var (
 	ErrInvalidStatusTransition = errors.New("invalid status transition")
 	ErrInvalidStatus           = errors.New("invalid reservation status")
+	ErrFlightCancelled         = errors.New("flight is cancelled")
 )
 
 type TicketCommandService struct {
@@ -75,6 +76,9 @@ func (s *TicketCommandService) updateReservationStatus(
 	if ticket.ReservationStatus == newStatus && owned {
 		return newStatus, nil
 	}
+	if newStatus == models.StatusReserved && ticket.Flight.IsCancelled {
+		return "", ErrFlightCancelled
+	}
 	if !rules.IsValidTransition(ticket.ReservationStatus, newStatus) ||
 		(newStatus == models.StatusReserved && !owned && (ticket.ReservationStatus != models.StatusAvailable || ticket.CompositeBookingID != nil)) ||
 		(newStatus == models.StatusCancelled && !owned) {
@@ -90,6 +94,16 @@ func (s *TicketCommandService) updateReservationStatus(
 	if err := s.repo.UpdateTicketReservation(ctx, ticketID, newStatus, &compositeBookingID, ticket.ReservationStatus, ticket.CompositeBookingID); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return "", ErrTicketNotFound
+		}
+		if errors.Is(err, ErrInvalidStatusTransition) {
+			current, readErr := s.repo.GetTicketByID(ctx, ticketID)
+			if readErr != nil && !errors.Is(readErr, ErrNotFound) {
+				return "", fmt.Errorf("reload ticket after concurrent update: %w", readErr)
+			}
+			if current != nil && current.ReservationStatus == newStatus &&
+				current.CompositeBookingID != nil && *current.CompositeBookingID == compositeBookingID {
+				return newStatus, nil
+			}
 		}
 		return "", fmt.Errorf("repo update ticket reservation: %w", err)
 	}
