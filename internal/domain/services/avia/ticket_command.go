@@ -11,6 +11,7 @@ import (
 
 type TicketCommandRepo interface {
 	GetTicketByID(ctx context.Context, ticketID int64) (*models.Ticket, error)
+	WasTicketCancelled(ctx context.Context, ticketID, compositeBookingID int64) (bool, error)
 	UpdateTicketReservation(
 		ctx context.Context,
 		ticketID int64,
@@ -73,6 +74,15 @@ func (s *TicketCommandService) updateReservationStatus(
 	}
 
 	owned := ticket.CompositeBookingID != nil && *ticket.CompositeBookingID == compositeBookingID
+	if newStatus == models.StatusCancelled {
+		cancelled, err := s.repo.WasTicketCancelled(ctx, ticketID, compositeBookingID)
+		if err != nil {
+			return "", fmt.Errorf("read ticket cancellation: %w", err)
+		}
+		if cancelled {
+			return newStatus, nil
+		}
+	}
 	if ticket.ReservationStatus == newStatus && owned {
 		return newStatus, nil
 	}
@@ -96,6 +106,15 @@ func (s *TicketCommandService) updateReservationStatus(
 			return "", ErrTicketNotFound
 		}
 		if errors.Is(err, ErrInvalidStatusTransition) {
+			if newStatus == models.StatusCancelled {
+				cancelled, readErr := s.repo.WasTicketCancelled(ctx, ticketID, compositeBookingID)
+				if readErr != nil {
+					return "", fmt.Errorf("reload ticket cancellation: %w", readErr)
+				}
+				if cancelled {
+					return newStatus, nil
+				}
+			}
 			current, readErr := s.repo.GetTicketByID(ctx, ticketID)
 			if readErr != nil && !errors.Is(readErr, ErrNotFound) {
 				return "", fmt.Errorf("reload ticket after concurrent update: %w", readErr)

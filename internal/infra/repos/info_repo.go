@@ -179,7 +179,48 @@ func (r *PostgresTicketRepo) GetTicketByID(ctx context.Context, ticketID int64) 
 	return &t, nil
 }
 
+func (r *PostgresTicketRepo) WasTicketCancelled(ctx context.Context, ticketID, compositeBookingID int64) (bool, error) {
+	var cancelled bool
+	err := r.db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM ticket_cancellations WHERE ticket_id = $1 AND composite_booking_id = $2)",
+		ticketID, compositeBookingID).Scan(&cancelled)
+	return cancelled, err
+}
+
 func (r *PostgresTicketRepo) UpdateTicketReservation(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
+	if compositeBookingID == nil {
+		return service.ErrInvalidParameter
+	}
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		bookingID := *compositeBookingID
+		// Serialize retries of the same booking before changing seat ownership.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", bookingID); err != nil {
+			return fmt.Errorf("lock ticket booking: %w", err)
+		}
+		var cancelled bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM ticket_cancellations WHERE composite_booking_id = $1)", bookingID).Scan(&cancelled); err != nil {
+			return fmt.Errorf("check ticket cancellation: %w", err)
+		}
+		if cancelled {
+			return service.ErrInvalidStatusTransition
+		}
+
+		storedStatus, owner := status, compositeBookingID
+		if status == models.StatusCancelled {
+			storedStatus, owner = models.StatusAvailable, nil
+		}
+		if err := updateTicket(ctx, tx, ticketID, storedStatus, owner, expectedStatus, expectedCompositeBookingID); err != nil {
+			return err
+		}
+		if status == models.StatusCancelled {
+			if _, err := tx.Exec(ctx, "INSERT INTO ticket_cancellations (composite_booking_id, ticket_id) VALUES ($1, $2)", bookingID, ticketID); err != nil {
+				return fmt.Errorf("record ticket cancellation: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func updateTicket(ctx context.Context, tx pgx.Tx, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error {
 	var expectedID any
 	if expectedCompositeBookingID != nil {
 		expectedID = *expectedCompositeBookingID
@@ -202,7 +243,7 @@ func (r *PostgresTicketRepo) UpdateTicketReservation(ctx context.Context, ticket
 		return fmt.Errorf("build update ticket reservation query: %w", err)
 	}
 
-	result, err := r.db.Exec(ctx, sqlStr, args...)
+	result, err := tx.Exec(ctx, sqlStr, args...)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_tickets_composite_booking_id" {

@@ -13,6 +13,11 @@ var ErrRepo = errors.New("database connection lost")
 type mockCommandRepo struct {
 	getTicketFn         func(ctx context.Context, ticketID int64) (*models.Ticket, error)
 	updateReservationFn func(ctx context.Context, ticketID int64, status models.ReservationStatus, compositeBookingID *int64, expectedStatus models.ReservationStatus, expectedCompositeBookingID *int64) error
+	wasCancelled        bool
+}
+
+func (m *mockCommandRepo) WasTicketCancelled(context.Context, int64, int64) (bool, error) {
+	return m.wasCancelled, nil
 }
 
 func (m *mockCommandRepo) GetTicketByID(ctx context.Context, ticketID int64) (*models.Ticket, error) {
@@ -278,15 +283,18 @@ func TestTicketCommandService_RetryAndOwnership(t *testing.T) {
 		status  models.ReservationStatus
 		owner   *int64
 		cancel  bool
+		history bool
 		want    models.ReservationStatus
 		wantErr error
 	}{
-		{"reserve retry", models.StatusReserved, &bookingID, false, models.StatusReserved, nil},
-		{"cancel retry", models.StatusCancelled, &bookingID, true, models.StatusCancelled, nil},
-		{"cancel another booking", models.StatusReserved, &otherBookingID, true, "", ErrInvalidStatusTransition},
+		{"reserve retry", models.StatusReserved, &bookingID, false, false, models.StatusReserved, nil},
+		{"cancel retry", models.StatusCancelled, &bookingID, true, false, models.StatusCancelled, nil},
+		{"cancel retry after resale", models.StatusReserved, &otherBookingID, true, true, models.StatusCancelled, nil},
+		{"cancel another booking", models.StatusReserved, &otherBookingID, true, false, "", ErrInvalidStatusTransition},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &mockCommandRepo{
+				wasCancelled: tt.history,
 				getTicketFn: func(context.Context, int64) (*models.Ticket, error) {
 					return &models.Ticket{ReservationStatus: tt.status, CompositeBookingID: tt.owner}, nil
 				},
