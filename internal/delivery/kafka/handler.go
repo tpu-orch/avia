@@ -3,6 +3,8 @@ package kafka
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
+	"time"
 
 	"github.com/tpu-orch/avia/internal/delivery/kafka/dto"
 	service "github.com/tpu-orch/avia/internal/domain/services/avia"
@@ -47,6 +49,13 @@ func (h *Handler) sendResult(ctx context.Context, ticketID, compositeBookingID i
 		result.Status, result.RejectionReason = "REJECTED", "Ticket state or booking owner conflicts with command"
 	default:
 		return err
+	}
+	timer := time.NewTimer(time.Second + rand.N(2*time.Second+1))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
 	}
 	return h.producer.SendReservationStatusChanged(ctx, result)
 }
